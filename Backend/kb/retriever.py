@@ -8,6 +8,7 @@ METADATA_FILE = PROCESSED_DIR / "bug_metadata.json"
 try:
     import faiss
     from sentence_transformers import SentenceTransformer
+
     _VECTOR_DEPS_AVAILABLE = True
 except ImportError:
     faiss = None

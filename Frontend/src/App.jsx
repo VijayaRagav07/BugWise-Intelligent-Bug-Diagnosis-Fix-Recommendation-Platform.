@@ -94,7 +94,7 @@ export default function App() {
       const orchStatus = ctx?.orchestration_status || data.status;
       setBanner({
         type: "success",
-        text: `Defect ${data.bug_id} persisted (${data.status} / ${orchStatus})! Auto-detected ${data.detected_exceptions.length} exception signature(s).`,
+        text: `Defect ${data.bug_id} saved (${data.status} / ${orchStatus}). Detected ${data.detected_exceptions.length} exception signature(s).`,
       });
 
       setTitle("");
@@ -142,7 +142,7 @@ export default function App() {
 
       setBanner({
         type: data.m3_status === "FAILED" ? "error" : "success",
-        text: `Milestone 3 diagnosis for ${bugId}: ${data.m3_status}${
+        text: `Diagnosis complete for ${bugId}: ${data.m3_status}${
           data.errors?.length ? ` (${data.errors.join(" | ")})` : ""
         }`,
       });
@@ -153,10 +153,69 @@ export default function App() {
     }
   };
 
-  const renderM3Cards = (ctx, bugId) => {
+  const renderTriageAndLogSection = (ctx) => {
+    const triage = ctx?.triage;
+    const logAnalysis = ctx?.log_analysis;
+    const fp = logAnalysis?.failure_point;
+
+    if (!triage && !logAnalysis) return null;
+
+    return (
+      <div className="form-grid" style={{ marginTop: "0.75rem" }}>
+        <article className="record-card">
+          <h4>Triage Summary</h4>
+          {triage ? (
+            <>
+              <div className="record-meta">
+                <span className="gold-pill">{triage.severity}</span>
+                <span className="neutral-pill">{triage.priority}</span>
+                <span className="neutral-pill">{triage.affected_component}</span>
+                <span className="neutral-pill">
+                  Confidence: {Math.round((triage.confidence || 0) * 100)}%
+                </span>
+              </div>
+              <p className="record-desc">{triage.reasoning}</p>
+            </>
+          ) : (
+            <p className="empty-state">Triage unavailable.</p>
+          )}
+        </article>
+
+        <article className="record-card">
+          <h4>Log Analysis</h4>
+          {logAnalysis ? (
+            <>
+              <div className="record-meta">
+                <span className="neutral-pill">
+                  Stack Trace: {logAnalysis.has_stack_trace ? "Detected" : "None"}
+                </span>
+                {logAnalysis.exception_type && (
+                  <code className="ex-chip">{logAnalysis.exception_type}</code>
+                )}
+              </div>
+              <p className="record-desc">
+                {fp
+                  ? `${fp.class_name || ""} -> ${fp.method_name || ""} (${fp.file_name || "?"}:${fp.line_number ?? "?"})`
+                  : "No failure frame extracted."}
+              </p>
+              {logAnalysis.runtime_clues?.length > 0 && (
+                <p className="record-desc">
+                  Clues: {logAnalysis.runtime_clues.join(", ")}
+                </p>
+              )}
+            </>
+          ) : (
+            <p className="empty-state">Log analysis unavailable.</p>
+          )}
+        </article>
+      </div>
+    );
+  };
+
+  const renderDiagnosisSection = (ctx, bugId) => {
     const rootCause = ctx?.root_cause;
     const fixRec = ctx?.fix_recommendation;
-    const m3Status = ctx?.m3_status;
+    const diagStatus = ctx?.m3_status;
 
     return (
       <>
@@ -168,19 +227,19 @@ export default function App() {
             disabled={diagnosingId === bugId}
           >
             {diagnosingId === bugId
-              ? "Running M3 Diagnosis..."
-              : m3Status
-                ? "Re-run M3 Diagnosis"
-                : "Run M3 Diagnosis"}
+              ? "Running Diagnosis..."
+              : diagStatus
+                ? "Re-run Diagnosis"
+                : "Run Diagnosis"}
           </button>
-          {m3Status && <span className="gold-pill">M3: {m3Status}</span>}
+          {diagStatus && <span className="gold-pill">Diagnosis: {diagStatus}</span>}
         </div>
 
         {(rootCause || fixRec) && (
           <div className="form-grid" style={{ marginTop: "0.75rem" }}>
             {rootCause && (
               <article className="record-card">
-                <h4>Root Cause Analysis (M3.1)</h4>
+                <h4>Root Cause Analysis</h4>
                 <div className="record-meta">
                   <span className="gold-pill">{rootCause.fault_category || "Unknown"}</span>
                   <span className="neutral-pill">
@@ -205,7 +264,7 @@ export default function App() {
 
             {fixRec && (
               <article className="record-card">
-                <h4>Fix Recommendation (M3.2)</h4>
+                <h4>Fix Recommendation</h4>
                 <div className="record-meta">
                   <span className="neutral-pill">
                     Confidence: {Math.round((fixRec.confidence || 0) * 100)}%
@@ -242,17 +301,13 @@ export default function App() {
     );
   };
 
-  const triage = latestBugContext?.triage;
-  const logAnalysis = latestBugContext?.log_analysis;
-  const fp = logAnalysis?.failure_point;
-
   return (
     <div className="app-shell">
       <header className="top-header">
         <div className="header-inner">
           <h1>Autonomous Defect Intelligence System</h1>
           <p className="subtitle">
-            Defect Ingestion Portal (M1.3), Multi-Agent Triage &amp; Log Analysis (M2), Root Cause &amp; Fix (M3), &amp; FAISS KB
+            Defect Ingestion, Automated Triage, Log Analysis, Root Cause &amp; Fix Recommendations
           </p>
         </div>
       </header>
@@ -269,7 +324,7 @@ export default function App() {
             className={activeTab === "search" ? "tab-btn active" : "tab-btn"}
             onClick={() => setActiveTab("search")}
           >
-            Historical RAG Search
+            Similar Defects
           </button>
           <button
             className={activeTab === "queue" ? "tab-btn active" : "tab-btn"}
@@ -286,7 +341,7 @@ export default function App() {
             <form className="panel" onSubmit={handleBugSubmit}>
               <div className="panel-header">
                 <h2>Ingest New Defect Report</h2>
-                <p>IP addresses, tokens, and ANSI codes are automatically scrubbed prior to persistence.</p>
+                <p>IP addresses, tokens, and ANSI codes are automatically scrubbed before saving.</p>
               </div>
 
               <div className="form-grid">
@@ -355,16 +410,16 @@ export default function App() {
               </label>
 
               <button type="submit" className="primary-btn" disabled={loading}>
-                {loading ? "Validating, Triaging & Indexing..." : "Submit Report & Run M2 Agents"}
+                {loading ? "Validating & Analyzing..." : "Submit Report & Analyze"}
               </button>
             </form>
 
             {latestBugContext && (
               <section className="panel" style={{ marginTop: "1.25rem" }}>
                 <div className="panel-header">
-                  <h2>Milestone 2 &amp; 3 Output — {latestBugContext.bug_id}</h2>
+                  <h2>Diagnostic Summary — {latestBugContext.bug_id}</h2>
                   <p>
-                    Orchestration: <strong>{latestBugContext.orchestration_status || "COMPLETE"}</strong> | Logs:{" "}
+                    Pipeline Status: <strong>{latestBugContext.orchestration_status || "COMPLETE"}</strong> | Logs:{" "}
                     {latestBugContext.has_logs ? "Yes" : "No"}
                   </p>
                 </div>
@@ -375,56 +430,8 @@ export default function App() {
                   </div>
                 )}
 
-                <div className="form-grid">
-                  <article className="record-card">
-                    <h3>Triage Agent (M2.1)</h3>
-                    {triage ? (
-                      <>
-                        <div className="record-meta">
-                          <span className="gold-pill">{triage.severity}</span>
-                          <span className="neutral-pill">{triage.priority}</span>
-                          <span className="neutral-pill">{triage.affected_component}</span>
-                          <span className="neutral-pill">
-                            Confidence: {Math.round((triage.confidence || 0) * 100)}%
-                          </span>
-                        </div>
-                        <p className="record-desc">{triage.reasoning}</p>
-                      </>
-                    ) : (
-                      <p className="empty-state">Triage unavailable.</p>
-                    )}
-                  </article>
-
-                  <article className="record-card">
-                    <h3>Log Analysis Agent (M2.2)</h3>
-                    {logAnalysis ? (
-                      <>
-                        <div className="record-meta">
-                          <span className="neutral-pill">
-                            Stack Trace: {logAnalysis.has_stack_trace ? "Detected" : "None"}
-                          </span>
-                          {logAnalysis.exception_type && (
-                            <code className="ex-chip">{logAnalysis.exception_type}</code>
-                          )}
-                        </div>
-                        <p className="record-desc">
-                          {fp
-                            ? `${fp.class_name || ""} -> ${fp.method_name || ""} (${fp.file_name || "?"}:${fp.line_number ?? "?"})`
-                            : "No failure frame extracted."}
-                        </p>
-                        {logAnalysis.runtime_clues?.length > 0 && (
-                          <p className="record-desc">
-                            Clues: {logAnalysis.runtime_clues.join(", ")}
-                          </p>
-                        )}
-                      </>
-                    ) : (
-                      <p className="empty-state">Log analysis unavailable.</p>
-                    )}
-                  </article>
-                </div>
-
-                {renderM3Cards(latestBugContext, latestBugContext.bug_id)}
+                {renderTriageAndLogSection(latestBugContext)}
+                {renderDiagnosisSection(latestBugContext, latestBugContext.bug_id)}
               </section>
             )}
           </>
@@ -433,8 +440,8 @@ export default function App() {
         {activeTab === "search" && (
           <div className="panel">
             <div className="panel-header">
-              <h2>Semantic Historical Defect Retrieval</h2>
-              <p>Queries the 5,000-record Eclipse Bugzilla FAISS index via all-MiniLM-L6-v2 embeddings.</p>
+              <h2>Historical Defect Search</h2>
+              <p>Searches indexed historical defect records for similar symptoms and stack traces.</p>
             </div>
 
             <div className="search-row">
@@ -450,18 +457,18 @@ export default function App() {
                 onClick={() => runRagSearch()}
                 disabled={searching}
               >
-                {searching ? "Searching..." : "Retrieve Matches"}
+                {searching ? "Searching..." : "Find Matches"}
               </button>
             </div>
 
             <div className="results-stack">
               {similarUnavailable ? (
                 <div className="banner error">
-                  FAISS index is unavailable in this Python 3.15 environment (HTTP 503). M2 triage &amp; log analysis still work.
+                  Historical index is currently offline in this runtime (HTTP 503). Triage, log analysis, and diagnosis still work.
                 </div>
               ) : similarHits.length === 0 ? (
                 <p className="empty-state">
-                  Enter a query above to retrieve the Top-5 semantically similar historical defects.
+                  Enter a query above to retrieve similar historical defects.
                 </p>
               ) : (
                 similarHits.map((hit) => (
@@ -485,8 +492,8 @@ export default function App() {
         {activeTab === "queue" && (
           <div className="panel">
             <div className="panel-header">
-              <h2>Persisted Defect Queue (SQLite)</h2>
-              <p>Validated submissions with Milestone 2 triage/log-analysis &amp; Milestone 3 diagnosis persistence.</p>
+              <h2>Submitted Defect Queue</h2>
+              <p>Persisted reports with triage, log analysis, root cause, and fix recommendations.</p>
             </div>
 
             {bugs.length === 0 ? (
@@ -502,7 +509,7 @@ export default function App() {
                       <span className="gold-pill">{bug.status}</span>
                       {bug.bug_context?.orchestration_status && (
                         <span className="neutral-pill">
-                          M2: {bug.bug_context.orchestration_status}
+                          Pipeline: {bug.bug_context.orchestration_status}
                         </span>
                       )}
                     </div>
@@ -515,7 +522,8 @@ export default function App() {
                         ))}
                       </div>
                     )}
-                    {renderM3Cards(bug.bug_context, bug.bug_id)}
+                    {renderTriageAndLogSection(bug.bug_context)}
+                    {renderDiagnosisSection(bug.bug_context, bug.bug_id)}
                   </article>
                 ))}
               </div>

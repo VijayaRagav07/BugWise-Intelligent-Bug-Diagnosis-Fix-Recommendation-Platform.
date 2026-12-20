@@ -251,3 +251,39 @@ input:focus, textarea:focus {
   color: var(--text-muted);
   font-style: italic;
 }
+
+.app-shell,
+.panel,
+.record-card,
+.field input,
+.field textarea,
+.search-row input {
+  box-sizing: border-box;
+  color: #111827;
+}
+
+.field input,
+.field textarea,
+.search-row input {
+  width: 100%;
+  background: #ffffff;
+  color: #111827;
+  caret-color: #111827;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 0.65rem 0.8rem;
+  font-size: 0.95rem;
+}
+
+.field input::placeholder,
+.field textarea::placeholder,
+.search-row input::placeholder {
+  color: #6b7280;
+  opacity: 1;
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 1rem;
+}

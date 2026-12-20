@@ -266,14 +266,44 @@ async def diagnose_bug_m3(bug_id: str):
     return result
 
 
+
 @router.get("/similar", response_model=List[SimilarBugHit])
 def search_similar_historical_bugs(
     q: str = Query(..., min_length=5, description="Bug symptom or stack trace query"),
     top_k: int = Query(5, ge=1, le=20),
 ):
-    if retriever is None or not getattr(retriever, "available", False):
-        raise HTTPException(
-            status_code=503,
-            detail="Vector index unavailable in this Python environment.",
+    if retriever is not None and getattr(retriever, "available", False):
+        return retriever.search(q, top_k=top_k)
+
+    tokens = [t.lower() for t in re.findall(r"[a-zA-Z0-9_$.]{3,}", q)]
+    if not tokens:
+        return []
+
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT bug_id, title, description, component, status FROM bug_submissions"
+        ).fetchall()
+
+    scored: List[SimilarBugHit] = []
+    for r in rows:
+        haystack = f"{r['title']} {r['description']} {r['component']}".lower()
+        hits = sum(1 for t in set(tokens) if t in haystack)
+        if hits == 0:
+            continue
+        score = round(min(0.99, hits / max(len(set(tokens)), 1)), 3)
+        scored.append(
+            SimilarBugHit(
+                chunk_id=f"sqlite-{r['bug_id']}",
+                original_bug_id=r["bug_id"],
+                chunk_type="submission",
+                content=f"{r['title']}\n\n{r['description']}",
+                product="BugWise",
+                component=r["component"] or "General",
+                resolution=r["status"] or "SUBMITTED",
+                duplicate_of=None,
+                similarity_score=score,
+            )
         )
-    return retriever.search(q, top_k=top_k)
+
+    scored.sort(key=lambda x: x.similarity_score, reverse=True)
+    return scored[:top_k]

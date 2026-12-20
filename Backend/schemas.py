@@ -1,5 +1,6 @@
+from typing import Any, List, Optional
 from pydantic import BaseModel
-from typing import List, Optional
+
 
 class BugSubmissionResponse(BaseModel):
     bug_id: str
@@ -12,6 +13,8 @@ class BugSubmissionResponse(BaseModel):
     detected_exceptions: List[str]
     status: str
     created_at: str
+    bug_context: Optional[Any] = None
+
 
 class SimilarBugHit(BaseModel):
     chunk_id: str

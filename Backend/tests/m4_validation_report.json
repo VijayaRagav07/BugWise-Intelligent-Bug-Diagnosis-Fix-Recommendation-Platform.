@@ -1,0 +1,42 @@
+{
+  "p50_sec": 9.74,
+  "p95_sec": 10.29,
+  "results": [
+    {
+      "bug_id": "BUG-C002B89A",
+      "component": "Core / Resources",
+      "m3_status": "COMPLETE",
+      "schema_ok": true,
+      "elapsed_sec": 9.89
+    },
+    {
+      "bug_id": "BUG-5560E155",
+      "component": "UI / Workbench",
+      "m3_status": "COMPLETE",
+      "schema_ok": true,
+      "elapsed_sec": 10.29
+    },
+    {
+      "bug_id": "BUG-3C097E18",
+      "component": "JDT / Core",
+      "m3_status": "COMPLETE",
+      "schema_ok": true,
+      "elapsed_sec": 7.03
+    },
+    {
+      "bug_id": "BUG-5D874A7B",
+      "component": "JDT / Core",
+      "m3_status": "COMPLETE",
+      "schema_ok": false,
+      "elapsed_sec": 9.74
+    },
+    {
+      "bug_id": "BUG-B4814C6A",
+      "component": "Debug / Core",
+      "m3_status": "COMPLETE",
+      "schema_ok": false,
+      "elapsed_sec": 4.71
+    }
+  ],
+  "analytics_total_bugs": 11
+}

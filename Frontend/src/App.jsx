@@ -1,15 +1,35 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import "./App.css";
 
-const API_BASE = "http://127.0.0.1:8000/api/bugs";
+const API_BASE =
+  import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000/api/bugs";
+
+const EMPTY_FILTERS = {
+  component: "",
+  severity: "",
+  priority: "",
+  exception_type: "",
+  date_from: "",
+  date_to: "",
+};
+
+const NAV_ITEMS = [
+  { id: "submit", label: "New Defect", section: "Intake" },
+  { id: "queue", label: "Defect Queue", section: "Intake" },
+  { id: "search", label: "Similar Issues", section: "Knowledge Base" },
+  { id: "analytics", label: "Pattern Analytics", section: "Insights" },
+];
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState("submit");
+  const [activeTab, setActiveTab] = useState("queue");
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [bugs, setBugs] = useState([]);
+  const [selectedBugId, setSelectedBugId] = useState(null);
   const [loading, setLoading] = useState(false);
   const [banner, setBanner] = useState(null);
   const [latestBugContext, setLatestBugContext] = useState(null);
   const [diagnosingId, setDiagnosingId] = useState(null);
+  const [resolvingId, setResolvingId] = useState(null);
 
   const [title, setTitle] = useState("");
   const [component, setComponent] = useState("JDT / Core");
@@ -23,23 +43,53 @@ export default function App() {
   const [similarUnavailable, setSimilarUnavailable] = useState(false);
   const [searching, setSearching] = useState(false);
 
-  const loadSubmittedBugs = async () => {
+  const [analytics, setAnalytics] = useState(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [filters, setFilters] = useState(EMPTY_FILTERS);
+  const [resolveDrafts, setResolveDrafts] = useState({});
+
+  const loadSubmittedBugs = useCallback(async () => {
     try {
       const res = await fetch(`${API_BASE}/`);
       if (res.ok) {
         const list = await res.json();
         setBugs(list);
+        setSelectedBugId((prev) => prev || list[0]?.bug_id || null);
         return list;
       }
     } catch (err) {
       console.error("Backend unreachable:", err);
     }
     return [];
-  };
+  }, []);
+
+  const loadAnalytics = useCallback(
+    async (overrideFilters) => {
+      const active = overrideFilters ?? filters;
+      setAnalyticsLoading(true);
+      try {
+        const params = new URLSearchParams();
+        Object.entries(active).forEach(([k, v]) => {
+          if (v && v.trim()) params.set(k, v.trim());
+        });
+        const qs = params.toString();
+        const res = await fetch(`${API_BASE}/analytics${qs ? `?${qs}` : ""}`);
+        if (res.ok) {
+          setAnalytics(await res.json());
+        }
+      } catch (err) {
+        console.error("Analytics fetch failed:", err);
+      } finally {
+        setAnalyticsLoading(false);
+      }
+    },
+    [filters]
+  );
 
   useEffect(() => {
     loadSubmittedBugs();
-  }, []);
+    loadAnalytics(EMPTY_FILTERS);
+  }, [loadSubmittedBugs, loadAnalytics]);
 
   const runRagSearch = async (overrideQuery) => {
     const queryToRun = (overrideQuery ?? searchQuery).trim();
@@ -90,11 +140,12 @@ export default function App() {
 
       const ctx = data.bug_context || null;
       setLatestBugContext(ctx);
+      setSelectedBugId(data.bug_id);
 
       const orchStatus = ctx?.orchestration_status || data.status;
       setBanner({
         type: "success",
-        text: `Defect ${data.bug_id} saved (${data.status} / ${orchStatus}). Detected ${data.detected_exceptions.length} exception signature(s).`,
+        text: `Recorded ${data.bug_id} (${data.status} · ${orchStatus}) with ${data.detected_exceptions.length} exception signature(s).`,
       });
 
       setTitle("");
@@ -102,10 +153,12 @@ export default function App() {
       setStackTrace("");
       setFiles([]);
       await loadSubmittedBugs();
+      await loadAnalytics(filters);
 
       const combinedQuery = `${data.title} ${data.description}`.slice(0, 300);
       setSearchQuery(combinedQuery);
       await runRagSearch(combinedQuery);
+      setActiveTab("queue");
     } catch (err) {
       setBanner({ type: "error", text: err.message });
     } finally {
@@ -117,34 +170,25 @@ export default function App() {
     setDiagnosingId(bugId);
     setBanner(null);
     try {
-      const res = await fetch(`${API_BASE}/${encodeURIComponent(bugId)}/diagnose`, {
-        method: "POST",
-      });
+      const res = await fetch(
+        `${API_BASE}/${encodeURIComponent(bugId)}/diagnose`,
+        { method: "POST" }
+      );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.detail || `Diagnosis failed (${res.status})`);
       }
 
       const updatedList = await loadSubmittedBugs();
+      await loadAnalytics(filters);
       const matched = updatedList.find((b) => b.bug_id === bugId);
       if (matched?.bug_context) {
         setLatestBugContext(matched.bug_context);
-      } else {
-        setLatestBugContext((prev) => ({
-          ...(prev || { bug_id: bugId }),
-          bug_id: bugId,
-          m3_status: data.m3_status,
-          root_cause: data.root_cause,
-          fix_recommendation: data.fix_recommendation,
-          errors: data.errors || [],
-        }));
       }
 
       setBanner({
         type: data.m3_status === "FAILED" ? "error" : "success",
-        text: `Diagnosis complete for ${bugId}: ${data.m3_status}${
-          data.errors?.length ? ` (${data.errors.join(" | ")})` : ""
-        }`,
+        text: `Diagnostics completed for ${bugId} (${data.m3_status}).`,
       });
     } catch (err) {
       setBanner({ type: "error", text: err.message });
@@ -153,61 +197,120 @@ export default function App() {
     }
   };
 
+  const handleResolveAndIndex = async (bug) => {
+    const draft = resolveDrafts[bug.bug_id] || {};
+    const defaultFix =
+      bug.confirmed_fix ||
+      bug.bug_context?.fix_recommendation?.summary ||
+      "";
+    const confirmedFix = (draft.confirmed_fix ?? defaultFix).trim();
+    const resolutionNotes = (
+      draft.resolution_notes ?? (bug.resolution_notes || "Verified in QA")
+    ).trim();
+
+    if (confirmedFix.length < 5) {
+      setBanner({
+        type: "error",
+        text: `Provide a confirmed fix (at least 5 characters) for ${bug.bug_id}.`,
+      });
+      return;
+    }
+
+    setResolvingId(bug.bug_id);
+    setBanner(null);
+    try {
+      const res = await fetch(
+        `${API_BASE}/${encodeURIComponent(bug.bug_id)}/resolve-and-index`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            confirmed_fix: confirmedFix,
+            resolution_notes: resolutionNotes,
+          }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || `KB indexing failed (${res.status})`);
+      }
+
+      await loadSubmittedBugs();
+      await loadAnalytics(filters);
+      setBanner({
+        type: "success",
+        text: `${bug.bug_id} resolved (${
+          data.deduplicated ? "deduplicated in KB" : "indexed into KB"
+        } · ${data.content_hash}).`,
+      });
+    } catch (err) {
+      setBanner({ type: "error", text: err.message });
+    } finally {
+      setResolvingId(null);
+    }
+  };
+
+  const updateFilter = (key, value) => {
+    setFilters((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const activeBug =
+    bugs.find((b) => b.bug_id === selectedBugId) || bugs[0] || null;
+
   const renderTriageAndLogSection = (ctx) => {
     const triage = ctx?.triage;
     const logAnalysis = ctx?.log_analysis;
     const fp = logAnalysis?.failure_point;
-
     if (!triage && !logAnalysis) return null;
 
     return (
-      <div className="form-grid" style={{ marginTop: "0.75rem" }}>
-        <article className="record-card">
-          <h4>Triage Summary</h4>
+      <div className="two-col-grid">
+        <div className="surface-block">
+          <div className="block-title">Triage Assessment</div>
           {triage ? (
             <>
-              <div className="record-meta">
-                <span className="gold-pill">{triage.severity}</span>
-                <span className="neutral-pill">{triage.priority}</span>
-                <span className="neutral-pill">{triage.affected_component}</span>
-                <span className="neutral-pill">
-                  Confidence: {Math.round((triage.confidence || 0) * 100)}%
+              <div className="chip-row">
+                <span className="pill pill-accent">{triage.severity}</span>
+                <span className="pill">{triage.priority}</span>
+                <span className="pill">{triage.affected_component}</span>
+                <span className="pill">
+                  {Math.round((triage.confidence || 0) * 100)}% conf.
                 </span>
               </div>
-              <p className="record-desc">{triage.reasoning}</p>
+              <p className="body-copy">{triage.reasoning}</p>
             </>
           ) : (
-            <p className="empty-state">Triage unavailable.</p>
+            <p className="muted-copy">No triage output recorded.</p>
           )}
-        </article>
+        </div>
 
-        <article className="record-card">
-          <h4>Log Analysis</h4>
+        <div className="surface-block">
+          <div className="block-title">Log Analysis</div>
           {logAnalysis ? (
             <>
-              <div className="record-meta">
-                <span className="neutral-pill">
-                  Stack Trace: {logAnalysis.has_stack_trace ? "Detected" : "None"}
+              <div className="chip-row">
+                <span className="pill">
+                  {logAnalysis.has_stack_trace ? "Trace detected" : "No trace"}
                 </span>
                 {logAnalysis.exception_type && (
-                  <code className="ex-chip">{logAnalysis.exception_type}</code>
+                  <code className="code-chip">{logAnalysis.exception_type}</code>
                 )}
               </div>
-              <p className="record-desc">
+              <p className="body-copy">
                 {fp
-                  ? `${fp.class_name || ""} -> ${fp.method_name || ""} (${fp.file_name || "?"}:${fp.line_number ?? "?"})`
+                  ? `${fp.class_name || ""} · ${fp.method_name || ""} (${fp.file_name || "?"}:${fp.line_number ?? "?"})`
                   : "No failure frame extracted."}
               </p>
               {logAnalysis.runtime_clues?.length > 0 && (
-                <p className="record-desc">
+                <p className="muted-copy">
                   Clues: {logAnalysis.runtime_clues.join(", ")}
                 </p>
               )}
             </>
           ) : (
-            <p className="empty-state">Log analysis unavailable.</p>
+            <p className="muted-copy">No log analysis recorded.</p>
           )}
-        </article>
+        </div>
       </div>
     );
   };
@@ -219,81 +322,59 @@ export default function App() {
 
     return (
       <>
-        <div className="record-meta" style={{ marginTop: "0.75rem" }}>
+        <div className="toolbar-inline">
           <button
             type="button"
-            className="primary-btn"
+            className="btn-primary"
             onClick={() => handleRunDiagnosis(bugId)}
             disabled={diagnosingId === bugId}
           >
             {diagnosingId === bugId
-              ? "Running Diagnosis..."
+              ? "Running diagnostics..."
               : diagStatus
-                ? "Re-run Diagnosis"
-                : "Run Diagnosis"}
+                ? "Re-run diagnostics"
+                : "Run diagnostics"}
           </button>
-          {diagStatus && <span className="gold-pill">Diagnosis: {diagStatus}</span>}
+          {diagStatus && <span className="pill pill-accent">{diagStatus}</span>}
         </div>
 
         {(rootCause || fixRec) && (
-          <div className="form-grid" style={{ marginTop: "0.75rem" }}>
+          <div className="two-col-grid">
             {rootCause && (
-              <article className="record-card">
-                <h4>Root Cause Analysis</h4>
-                <div className="record-meta">
-                  <span className="gold-pill">{rootCause.fault_category || "Unknown"}</span>
-                  <span className="neutral-pill">
-                    Confidence: {Math.round((rootCause.confidence || 0) * 100)}%
+              <div className="surface-block">
+                <div className="block-title">Root Cause</div>
+                <div className="chip-row">
+                  <span className="pill pill-accent">
+                    {rootCause.fault_category || "Unclassified"}
+                  </span>
+                  <span className="pill">
+                    {Math.round((rootCause.confidence || 0) * 100)}% conf.
                   </span>
                 </div>
-                <p className="record-desc">{rootCause.probable_root_cause}</p>
+                <p className="body-copy">{rootCause.probable_root_cause}</p>
                 {rootCause.primary_location && (
-                  <p className="record-desc">
-                    Location: <code>{rootCause.primary_location}</code>
-                  </p>
+                  <code className="location-code">{rootCause.primary_location}</code>
                 )}
-                {rootCause.supporting_evidence?.length > 0 && (
-                  <ul className="record-desc">
-                    {rootCause.supporting_evidence.map((item, idx) => (
-                      <li key={idx}>{item}</li>
-                    ))}
-                  </ul>
-                )}
-              </article>
+              </div>
             )}
 
             {fixRec && (
-              <article className="record-card">
-                <h4>Fix Recommendation</h4>
-                <div className="record-meta">
-                  <span className="neutral-pill">
-                    Confidence: {Math.round((fixRec.confidence || 0) * 100)}%
+              <div className="surface-block">
+                <div className="block-title">Recommended Fix</div>
+                <div className="chip-row">
+                  <span className="pill">
+                    {Math.round((fixRec.confidence || 0) * 100)}% conf.
                   </span>
-                  {fixRec.grounded_in_bug_ids?.length > 0 && (
-                    <span className="neutral-pill">
-                      Refs: {fixRec.grounded_in_bug_ids.join(", ")}
-                    </span>
-                  )}
                 </div>
-                <p className="record-desc">{fixRec.summary}</p>
+                <p className="body-copy">{fixRec.summary}</p>
                 {fixRec.recommended_steps?.length > 0 && (
-                  <ol className="record-desc">
+                  <ol className="step-list">
                     {fixRec.recommended_steps.map((step, idx) => (
                       <li key={idx}>{step}</li>
                     ))}
                   </ol>
                 )}
-                {fixRec.code_suggestion && (
-                  <pre className="record-body">
-                    <code>{fixRec.code_suggestion}</code>
-                  </pre>
-                )}
-                {fixRec.verification_steps?.length > 0 && (
-                  <p className="record-desc">
-                    Verify: {fixRec.verification_steps.join(" • ")}
-                  </p>
-                )}
-              </article>
+              </div>
             )}
           </div>
         )}
@@ -301,236 +382,547 @@ export default function App() {
     );
   };
 
+  const renderMetricBars = (items, emptyLabel) => {
+    if (!items || items.length === 0) {
+      return <p className="muted-copy">{emptyLabel}</p>;
+    }
+    const max = Math.max(...items.map((i) => i.count), 1);
+    return (
+      <div className="bar-stack">
+        {items.map((item) => (
+          <div key={item.label} className="bar-item">
+            <div className="bar-meta">
+              <span>{item.label}</span>
+              <strong>{item.count}</strong>
+            </div>
+            <div className="bar-track">
+              <div
+                className="bar-fill"
+                style={{ width: `${Math.round((item.count / max) * 100)}%` }}
+              />
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  const currentTabLabel =
+    NAV_ITEMS.find((n) => n.id === activeTab)?.label || "Workspace";
+
   return (
-    <div className="app-shell">
-      <header className="top-header">
-        <div className="header-inner">
-          <h1>Autonomous Defect Intelligence System</h1>
-          <p className="subtitle">
-            Defect Ingestion, Automated Triage, Log Analysis, Root Cause &amp; Fix Recommendations
-          </p>
+    <div className="shell">
+      <header className="topbar">
+        <div className="topbar-left">
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Toggle navigation"
+            onClick={() => setSidebarOpen((o) => !o)}
+          >
+            ☰
+          </button>
+          <div className="brand">
+            <span className="brand-dot" />
+            <span>BugWise</span>
+          </div>
+        </div>
+        <div className="topbar-right">
+          <span className="workspace-badge">Production Workspace</span>
+          <span className="meta-pill">{bugs.length} records</span>
         </div>
       </header>
 
-      <main className="main-content">
-        <nav className="tab-bar">
-          <button
-            className={activeTab === "submit" ? "tab-btn active" : "tab-btn"}
-            onClick={() => setActiveTab("submit")}
-          >
-            Submit Defect Report
-          </button>
-          <button
-            className={activeTab === "search" ? "tab-btn active" : "tab-btn"}
-            onClick={() => setActiveTab("search")}
-          >
-            Similar Defects
-          </button>
-          <button
-            className={activeTab === "queue" ? "tab-btn active" : "tab-btn"}
-            onClick={() => setActiveTab("queue")}
-          >
-            Submitted Queue ({bugs.length})
-          </button>
-        </nav>
-
-        {banner && <div className={`banner ${banner.type}`}>{banner.text}</div>}
-
-        {activeTab === "submit" && (
-          <>
-            <form className="panel" onSubmit={handleBugSubmit}>
-              <div className="panel-header">
-                <h2>Ingest New Defect Report</h2>
-                <p>IP addresses, tokens, and ANSI codes are automatically scrubbed before saving.</p>
+      <div className="workspace">
+        {sidebarOpen && (
+          <aside className="sidebar">
+            {["Intake", "Knowledge Base", "Insights"].map((section) => (
+              <div key={section} className="nav-group">
+                <div className="nav-group-label">{section}</div>
+                {NAV_ITEMS.filter((item) => item.section === section).map(
+                  (item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`nav-item ${activeTab === item.id ? "active" : ""}`}
+                      onClick={() => {
+                        setActiveTab(item.id);
+                        if (item.id === "analytics") loadAnalytics(filters);
+                      }}
+                    >
+                      <span>{item.label}</span>
+                      {item.id === "queue" && (
+                        <span className="nav-count">{bugs.length}</span>
+                      )}
+                    </button>
+                  )
+                )}
               </div>
+            ))}
+          </aside>
+        )}
 
-              <div className="form-grid">
-                <label className="field">
-                  <span>Defect Summary / Title *</span>
-                  <input
-                    type="text"
-                    required
-                    minLength={5}
-                    placeholder="e.g., NullPointerException in org.eclipse.jdt when opening editor"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                  />
-                </label>
+        <main className="content">
+          <div className="breadcrumb-row">
+            <span className="breadcrumb-muted">Workspace</span>
+            <span className="breadcrumb-sep">/</span>
+            <span className="breadcrumb-current">{currentTabLabel}</span>
+          </div>
 
-                <label className="field">
-                  <span>Target Component</span>
-                  <input
-                    type="text"
-                    value={component}
-                    onChange={(e) => setComponent(e.target.value)}
-                  />
-                </label>
+          {analytics && (
+            <section className="kpi-strip" aria-label="Workspace metrics">
+              <div className="kpi-cell">
+                <span>Total defects</span>
+                <strong>{analytics.total_bugs}</strong>
               </div>
+              <div className="kpi-cell">
+                <span>Diagnosed</span>
+                <strong>{analytics.diagnosed_bugs}</strong>
+              </div>
+              <div className="kpi-cell">
+                <span>Resolved</span>
+                <strong>{analytics.resolved_bugs}</strong>
+              </div>
+              <div className="kpi-cell">
+                <span>KB indexed</span>
+                <strong>{analytics.kb_approved_bugs}</strong>
+              </div>
+            </section>
+          )}
 
-              <label className="field">
-                <span>Runtime Environment (OS / JDK / Build)</span>
-                <input
-                  type="text"
-                  value={environment}
-                  onChange={(e) => setEnvironment(e.target.value)}
-                />
-              </label>
+          {banner && (
+            <div className={`toast ${banner.type}`} role="status">
+              {banner.text}
+            </div>
+          )}
 
-              <label className="field">
-                <span>Observed Behavior &amp; Reproduction Steps *</span>
-                <textarea
-                  rows={4}
-                  required
-                  minLength={10}
-                  placeholder="Describe expected vs. actual behavior..."
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                />
-              </label>
-
-              <label className="field">
-                <span>Raw Stack Trace (Optional)</span>
-                <textarea
-                  rows={5}
-                  className="code-input"
-                  placeholder="Paste stack trace frames here..."
-                  value={stackTrace}
-                  onChange={(e) => setStackTrace(e.target.value)}
-                />
-              </label>
-
-              <label className="field">
-                <span>Attach Diagnostic Logs (.log, .txt, .json, .stacktrace)</span>
-                <input
-                  type="file"
-                  multiple
-                  accept=".log,.txt,.json,.stacktrace"
-                  onChange={(e) => setFiles(Array.from(e.target.files || []))}
-                />
-              </label>
-
-              <button type="submit" className="primary-btn" disabled={loading}>
-                {loading ? "Validating & Analyzing..." : "Submit Report & Analyze"}
-              </button>
-            </form>
-
-            {latestBugContext && (
-              <section className="panel" style={{ marginTop: "1.25rem" }}>
-                <div className="panel-header">
-                  <h2>Diagnostic Summary — {latestBugContext.bug_id}</h2>
+          {activeTab === "submit" && (
+            <>
+              <section className="callout-banner">
+                <div>
+                  <strong>Structured Defect Intake</strong>
                   <p>
-                    Pipeline Status: <strong>{latestBugContext.orchestration_status || "COMPLETE"}</strong> | Logs:{" "}
-                    {latestBugContext.has_logs ? "Yes" : "No"}
+                    IPs, tokens, and ANSI escapes are redacted before persistence.
+                    Uploaded logs feed triage and stack-frame extraction automatically.
                   </p>
                 </div>
+              </section>
 
-                {latestBugContext.errors?.length > 0 && (
-                  <div className="banner error">
-                    {latestBugContext.errors.join(" | ")}
+              <form className="card" onSubmit={handleBugSubmit}>
+                <div className="card-head">
+                  <h2>Submit defect report</h2>
+                  <p>Provide symptom summary, environment metadata, and optional trace logs.</p>
+                </div>
+
+                <div className="two-col-grid">
+                  <label className="field">
+                    <span>Summary *</span>
+                    <input
+                      type="text"
+                      required
+                      minLength={5}
+                      placeholder="NullPointerException in ASTParser during build"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Component</span>
+                    <input
+                      type="text"
+                      value={component}
+                      onChange={(e) => setComponent(e.target.value)}
+                    />
+                  </label>
+                </div>
+
+                <label className="field">
+                  <span>Environment</span>
+                  <input
+                    type="text"
+                    value={environment}
+                    onChange={(e) => setEnvironment(e.target.value)}
+                  />
+                </label>
+
+                <label className="field">
+                  <span>Description &amp; reproduction steps *</span>
+                  <textarea
+                    rows={4}
+                    required
+                    minLength={10}
+                    placeholder="Expected vs. actual behavior..."
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                  />
+                </label>
+
+                <label className="field">
+                  <span>Stack trace</span>
+                  <textarea
+                    rows={5}
+                    className="mono-input"
+                    placeholder="Paste stack trace frames..."
+                    value={stackTrace}
+                    onChange={(e) => setStackTrace(e.target.value)}
+                  />
+                </label>
+
+                <label className="field">
+                  <span>Diagnostic attachments (.log, .txt, .json, .stacktrace)</span>
+                  <input
+                    type="file"
+                    multiple
+                    accept=".log,.txt,.json,.stacktrace"
+                    onChange={(e) => setFiles(Array.from(e.target.files || []))}
+                  />
+                </label>
+
+                <button type="submit" className="btn-primary" disabled={loading}>
+                  {loading ? "Submitting..." : "Submit & triage"}
+                </button>
+              </form>
+
+              {latestBugContext && (
+                <section className="card">
+                  <div className="card-head">
+                    <h2>Latest run · {latestBugContext.bug_id}</h2>
+                  </div>
+                  {renderTriageAndLogSection(latestBugContext)}
+                  {renderDiagnosisSection(latestBugContext, latestBugContext.bug_id)}
+                </section>
+              )}
+            </>
+          )}
+
+          {activeTab === "queue" && (
+            <div className="split-queue">
+              <section className="queue-list card">
+                <div className="card-head">
+                  <h2>Defect queue</h2>
+                  <p>Select a record to inspect diagnostics or confirm a fix.</p>
+                </div>
+
+                {bugs.length === 0 ? (
+                  <p className="muted-copy">No defects submitted yet.</p>
+                ) : (
+                  <div className="queue-items">
+                    {bugs.map((bug) => (
+                      <button
+                        key={bug.bug_id}
+                        type="button"
+                        className={`queue-row ${
+                          activeBug?.bug_id === bug.bug_id ? "selected" : ""
+                        }`}
+                        onClick={() => setSelectedBugId(bug.bug_id)}
+                      >
+                        <div className="queue-row-top">
+                          <span className="bug-id">{bug.bug_id}</span>
+                          <span
+                            className={`status-dot ${
+                              bug.kb_approved ? "ok" : ""
+                            }`}
+                          >
+                            {bug.status}
+                          </span>
+                        </div>
+                        <div className="queue-row-title">{bug.title}</div>
+                        <div className="queue-row-sub">
+                          {bug.component}
+                          {bug.kb_approved ? " · KB indexed" : ""}
+                        </div>
+                      </button>
+                    ))}
                   </div>
                 )}
-
-                {renderTriageAndLogSection(latestBugContext)}
-                {renderDiagnosisSection(latestBugContext, latestBugContext.bug_id)}
               </section>
-            )}
-          </>
-        )}
 
-        {activeTab === "search" && (
-          <div className="panel">
-            <div className="panel-header">
-              <h2>Historical Defect Search</h2>
-              <p>Searches indexed historical defect records for similar symptoms and stack traces.</p>
-            </div>
-
-            <div className="search-row">
-              <input
-                type="text"
-                placeholder="Enter defect symptom or exception (e.g., ConcurrentModificationException in JDT)..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && runRagSearch()}
-              />
-              <button
-                className="primary-btn"
-                onClick={() => runRagSearch()}
-                disabled={searching}
-              >
-                {searching ? "Searching..." : "Find Matches"}
-              </button>
-            </div>
-
-            <div className="results-stack">
-              {similarUnavailable ? (
-                <div className="banner error">
-                  Historical index is currently offline in this runtime (HTTP 503). Triage, log analysis, and diagnosis still work.
-                </div>
-              ) : similarHits.length === 0 ? (
-                <p className="empty-state">
-                  Enter a query above to retrieve similar historical defects.
-                </p>
-              ) : (
-                similarHits.map((hit) => (
-                  <article key={hit.chunk_id} className="record-card">
-                    <div className="record-meta">
-                      <span className="bug-tag">{hit.original_bug_id}</span>
-                      <span className="gold-pill">
-                        Similarity: {(hit.similarity_score * 100).toFixed(1)}%
-                      </span>
-                      <span className="neutral-pill">{hit.resolution}</span>
-                      <span className="neutral-pill">{hit.component}</span>
+              <section className="queue-detail card">
+                {!activeBug ? (
+                  <p className="muted-copy">Select a defect from the queue.</p>
+                ) : (
+                  <>
+                    <div className="detail-head">
+                      <div>
+                        <div className="chip-row">
+                          <span className="bug-id">{activeBug.bug_id}</span>
+                          <span className="pill">{activeBug.component}</span>
+                          <span className="pill pill-accent">{activeBug.status}</span>
+                          {activeBug.kb_approved && (
+                            <span className="pill pill-ok">KB indexed</span>
+                          )}
+                        </div>
+                        <h2>{activeBug.title}</h2>
+                      </div>
                     </div>
-                    <pre className="record-body">{hit.content}</pre>
-                  </article>
-                ))
-              )}
-            </div>
-          </div>
-        )}
 
-        {activeTab === "queue" && (
-          <div className="panel">
-            <div className="panel-header">
-              <h2>Submitted Defect Queue</h2>
-              <p>Persisted reports with triage, log analysis, root cause, and fix recommendations.</p>
-            </div>
+                    <p className="body-copy">{activeBug.description}</p>
 
-            {bugs.length === 0 ? (
-              <p className="empty-state">No defect reports submitted yet.</p>
-            ) : (
-              <div className="results-stack">
-                {bugs.map((bug) => (
-                  <article key={bug.bug_id} className="record-card">
-                    <div className="record-meta">
-                      <span className="bug-tag">{bug.bug_id}</span>
-                      <strong>{bug.title}</strong>
-                      <span className="neutral-pill">{bug.component}</span>
-                      <span className="gold-pill">{bug.status}</span>
-                      {bug.bug_context?.orchestration_status && (
-                        <span className="neutral-pill">
-                          Pipeline: {bug.bug_context.orchestration_status}
-                        </span>
-                      )}
-                    </div>
-                    <p className="record-desc">{bug.description}</p>
-                    {bug.detected_exceptions?.length > 0 && (
-                      <div className="exception-row">
-                        <span>Detected Exceptions: </span>
-                        {bug.detected_exceptions.map((ex) => (
-                          <code key={ex} className="ex-chip">{ex}</code>
+                    {activeBug.detected_exceptions?.length > 0 && (
+                      <div className="chip-row">
+                        {activeBug.detected_exceptions.map((ex) => (
+                          <code key={ex} className="code-chip">
+                            {ex}
+                          </code>
                         ))}
                       </div>
                     )}
-                    {renderTriageAndLogSection(bug.bug_context)}
-                    {renderDiagnosisSection(bug.bug_context, bug.bug_id)}
-                  </article>
-                ))}
+
+                    {renderTriageAndLogSection(activeBug.bug_context)}
+                    {renderDiagnosisSection(activeBug.bug_context, activeBug.bug_id)}
+
+                    <div className="resolve-panel">
+                      <div className="resolve-top">
+                        <h3>Confirm resolution &amp; grow KB</h3>
+                        {activeBug.kb_indexed_at && (
+                          <span className="mono-muted">
+                            {activeBug.kb_indexed_at}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="two-col-grid">
+                        <label className="field">
+                          <span>Confirmed fix *</span>
+                          <input
+                            type="text"
+                            placeholder="Verified patch or guard..."
+                            value={
+                              (resolveDrafts[activeBug.bug_id] || {})
+                                .confirmed_fix ??
+                              activeBug.confirmed_fix ??
+                              activeBug.bug_context?.fix_recommendation
+                                ?.summary ??
+                              ""
+                            }
+                            onChange={(e) =>
+                              setResolveDrafts((prev) => ({
+                                ...prev,
+                                [activeBug.bug_id]: {
+                                  ...prev[activeBug.bug_id],
+                                  confirmed_fix: e.target.value,
+                                },
+                              }))
+                            }
+                          />
+                        </label>
+                        <label className="field">
+                          <span>Verification notes</span>
+                          <input
+                            type="text"
+                            placeholder="Build / JDK / test notes"
+                            value={
+                              (resolveDrafts[activeBug.bug_id] || {})
+                                .resolution_notes ??
+                              (activeBug.resolution_notes || "")
+                            }
+                            onChange={(e) =>
+                              setResolveDrafts((prev) => ({
+                                ...prev,
+                                [activeBug.bug_id]: {
+                                  ...prev[activeBug.bug_id],
+                                  resolution_notes: e.target.value,
+                                },
+                              }))
+                            }
+                          />
+                        </label>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="btn-primary toolbar-inline"
+                        disabled={resolvingId === activeBug.bug_id}
+                        onClick={() => handleResolveAndIndex(activeBug)}
+                      >
+                        {resolvingId === activeBug.bug_id
+                          ? "Indexing..."
+                          : activeBug.kb_approved
+                            ? "Re-verify & deduplicate"
+                            : "Resolve & index to KB"}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </section>
+            </div>
+          )}
+
+          {activeTab === "search" && (
+            <section className="card">
+              <div className="card-head">
+                <h2>Historical &amp; KB similarity search</h2>
+                <p>Matches against indexed records and approved resolutions.</p>
               </div>
-            )}
-          </div>
-        )}
-      </main>
+
+              <div className="search-bar">
+                <input
+                  type="text"
+                  placeholder="Search stack frames, exceptions, or symptoms..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && runRagSearch()}
+                />
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => runRagSearch()}
+                  disabled={searching}
+                >
+                  {searching ? "Searching..." : "Search"}
+                </button>
+              </div>
+
+              {similarUnavailable ? (
+                <div className="toast error">
+                  Vector index unavailable (HTTP 503).
+                </div>
+              ) : similarHits.length === 0 ? (
+                <p className="muted-copy">Run a query to inspect matching defects.</p>
+              ) : (
+                <div className="table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>ID</th>
+                        <th>Component</th>
+                        <th>Status</th>
+                        <th>Match</th>
+                        <th>Excerpt</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {similarHits.map((hit) => (
+                        <tr key={hit.chunk_id}>
+                          <td className="mono-cell">{hit.original_bug_id}</td>
+                          <td>{hit.component}</td>
+                          <td>{hit.resolution}</td>
+                          <td>{(hit.similarity_score * 100).toFixed(1)}%</td>
+                          <td className="excerpt-cell">{hit.content}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+
+          {activeTab === "analytics" && (
+            <section className="card">
+              <div className="card-head">
+                <h2>Defect pattern analytics</h2>
+                <p>Filter distributions, root-cause categories, and clusters.</p>
+              </div>
+
+              <div className="filter-row">
+                <input
+                  type="text"
+                  placeholder="Component"
+                  value={filters.component}
+                  onChange={(e) => updateFilter("component", e.target.value)}
+                />
+                <input
+                  type="text"
+                  placeholder="Severity"
+                  value={filters.severity}
+                  onChange={(e) => updateFilter("severity", e.target.value)}
+                />
+                <input
+                  type="text"
+                  placeholder="Priority"
+                  value={filters.priority}
+                  onChange={(e) => updateFilter("priority", e.target.value)}
+                />
+                <input
+                  type="text"
+                  placeholder="Exception"
+                  value={filters.exception_type}
+                  onChange={(e) => updateFilter("exception_type", e.target.value)}
+                />
+                <input
+                  type="date"
+                  value={filters.date_from}
+                  onChange={(e) => updateFilter("date_from", e.target.value)}
+                />
+                <input
+                  type="date"
+                  value={filters.date_to}
+                  onChange={(e) => updateFilter("date_to", e.target.value)}
+                />
+              </div>
+
+              <div className="toolbar-inline">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => loadAnalytics(filters)}
+                  disabled={analyticsLoading}
+                >
+                  {analyticsLoading ? "Updating..." : "Apply filters"}
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() => {
+                    setFilters(EMPTY_FILTERS);
+                    loadAnalytics(EMPTY_FILTERS);
+                  }}
+                >
+                  Reset
+                </button>
+              </div>
+
+              {analytics && (
+                <>
+                  <div className="two-col-grid">
+                    <div className="surface-block">
+                      <div className="block-title">Components</div>
+                      {renderMetricBars(analytics.by_component, "No data.")}
+                    </div>
+                    <div className="surface-block">
+                      <div className="block-title">Severity</div>
+                      {renderMetricBars(analytics.by_severity, "No data.")}
+                    </div>
+                    <div className="surface-block">
+                      <div className="block-title">Exceptions</div>
+                      {renderMetricBars(analytics.by_exception, "No data.")}
+                    </div>
+                    <div className="surface-block">
+                      <div className="block-title">Root-cause categories</div>
+                      {renderMetricBars(
+                        analytics.by_fault_category,
+                        "No data."
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="surface-block">
+                    <div className="block-title">Clusters</div>
+                    {analytics.clusters?.length ? (
+                      <div className="cluster-list">
+                        {analytics.clusters.map((c) => (
+                          <div key={c.cluster_key} className="cluster-row">
+                            <div>
+                              <strong>{c.cluster_key}</strong>
+                              <div className="muted-copy">
+                                {c.bug_ids.join(", ")}
+                              </div>
+                            </div>
+                            <span className="pill pill-accent">{c.count}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="muted-copy">No clusters available.</p>
+                    )}
+                  </div>
+                </>
+              )}
+            </section>
+          )}
+        </main>
+      </div>
     </div>
   );
 }
